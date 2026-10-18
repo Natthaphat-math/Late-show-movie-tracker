@@ -21,6 +21,10 @@ export const LOCAL_KEY = "movieTracker.library.v1";
 export const LOCAL_LISTS_KEY = "movieTracker.lists.v1";
 export const LOCAL_PREFS_KEY = "movieTracker.prefs.v1";
 export const LOCAL_SETTINGS_KEY = "movieTracker.settings.v1";
+export const LOCAL_EPNOTES_KEY = "movieTracker.epNotes.v1";
+export const EP_NOTE_MAX = 500;      // characters per episode note
+const EP_NOTES_MAX = 1500;           // notes per show
+const EP_NOTES_BYTES = 900 * 1024;   // stay under Firestore's 1 MiB per document
 
 const LIMITS = { title: 300, notes: 2000, url: 2048, watchLog: 1000, emoji: 16, listName: 80, listDesc: 300, listItems: 500 };
 const POSTER_PATH_RE = /^\/[A-Za-z0-9_.-]{1,200}$/;
@@ -247,19 +251,55 @@ export function normalizeSettings(raw) {
   };
 }
 
+/**
+ * Episode notes for one show: { "2-6": "text" } (season-episode → note). Kept apart from the
+ * show itself so the library loads without them; one record per show, read when you open it.
+ */
+export function normalizeEpNotes(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw).slice(0, EP_NOTES_MAX)) {
+    if (!/^\d{1,3}-\d{1,4}$/.test(k) || typeof v !== "string") continue;
+    const t = v.trim().slice(0, EP_NOTE_MAX);
+    if (t) out[k] = t;
+  }
+  return out;
+}
+
+/** True if a show's notes fit in one Firestore document (with room to spare). */
+export function epNotesFit(notes) {
+  return new TextEncoder().encode(JSON.stringify(notes)).length <= EP_NOTES_BYTES;
+}
+
+const SHOW_ID_RE = /^tv-\d{1,10}$/;
+
+/** { showId: notes } from an export file, cleaned. */
+function normalizeAllEpNotes(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [id, notes] of Object.entries(raw)) {
+    if (!SHOW_ID_RE.test(id)) continue;
+    const n = normalizeEpNotes(notes);
+    if (Object.keys(n).length) out[id] = n;
+  }
+  return out;
+}
+
 // ---------- import / export / merge ----------
 
-export function buildExport(movies, lists = []) {
+export function buildExport(movies, lists = [], epNotes = {}) {
+  const notes = normalizeAllEpNotes(epNotes);
   return {
     app: "movie-tracker",
     version: 2,
     exportedAt: new Date().toISOString(),
     movies: movies.map(normalizeMovie).filter(Boolean),
     lists: lists.map(normalizeList).filter(Boolean),
+    ...(Object.keys(notes).length ? { epNotes: notes } : {}),
   };
 }
 
-/** Accepts our export object (v1 or v2) or a bare array of movies. Returns { movies, lists, skipped }. */
+/** Accepts our export object (v1 or v2) or a bare array of movies. Returns { movies, lists, epNotes, skipped }. */
 export function parseImport(json) {
   const list = Array.isArray(json) ? json : json && Array.isArray(json.movies) ? json.movies : null;
   if (!list) throw new Error("File doesn't look like a movie-tracker export.");
@@ -271,7 +311,9 @@ export function parseImport(json) {
     seen.set(m.id, seen.has(m.id) ? mergeMovie(seen.get(m.id), m) : m);
   }
   const lists = (json && Array.isArray(json.lists) ? json.lists : []).map(normalizeList).filter(Boolean);
-  return { movies: [...seen.values()], lists, skipped };
+  const epNotes = normalizeAllEpNotes(json?.epNotes);
+  for (const id of Object.keys(epNotes)) if (!seen.has(id)) delete epNotes[id];
+  return { movies: [...seen.values()], lists, epNotes, skipped };
 }
 
 const entryKey = (e) => `${e.date}|${e.rating ?? ""}|${e.notes}`;
@@ -347,11 +389,12 @@ function mergeList(a, b) {
  * local→cloud merge, so both behave identically.
  * mode: "merge" (union with existing) or "replace" (wipe existing first).
  */
-export async function applyImport(adapter, existing, incoming, mode = "merge", existingLists = [], incomingLists = []) {
+export async function applyImport(adapter, existing, incoming, mode = "merge", existingLists = [], incomingLists = [], incomingNotes = {}) {
   const byId = new Map(existing.map((m) => [m.id, m]));
   const listsById = new Map(existingLists.map((l) => [l.id, l]));
   if (mode === "replace") {
     await inChunks(existing, (m) => adapter.removeMovie(m.id));
+    await inChunks(existing.filter((m) => m.mediaType === "tv"), (m) => adapter.saveEpNotes(m.id, {}).catch(() => {}));
     await inChunks(existingLists, (l) => adapter.removeList(l.id));
     byId.clear();
     listsById.clear();
@@ -371,6 +414,11 @@ export async function applyImport(adapter, existing, incoming, mode = "merge", e
     const cur = listsById.get(l.id);
     await adapter.saveList(cur ? mergeList(cur, l) : l);
   });
+  // Episode notes: a note you already have wins over the file's note for the same episode.
+  await inChunks(Object.entries(incomingNotes), async ([id, notes]) => {
+    const cur = mode === "replace" ? {} : await adapter.getEpNotes(id).catch(() => ({}));
+    await adapter.saveEpNotes(id, { ...notes, ...cur });
+  }, 5);
   return { added, merged, lists: incomingLists.length };
 }
 
@@ -448,6 +496,18 @@ export const localStorageAdapter = {
   },
   async saveSettings(settings) {
     localStorage.setItem(LOCAL_SETTINGS_KEY, JSON.stringify(normalizeSettings(settings)));
+  },
+  async getEpNotes(showId) {
+    return normalizeEpNotes(readJSON(LOCAL_EPNOTES_KEY)?.[showId]);
+  },
+  async getAllEpNotes() {
+    return normalizeAllEpNotes(readJSON(LOCAL_EPNOTES_KEY));
+  },
+  async saveEpNotes(showId, notes) {
+    const all = readJSON(LOCAL_EPNOTES_KEY) || {};
+    const n = normalizeEpNotes(notes);
+    if (Object.keys(n).length) all[showId] = n; else delete all[showId];
+    localStorage.setItem(LOCAL_EPNOTES_KEY, JSON.stringify(all));
   },
 };
 
@@ -569,6 +629,21 @@ export function createFirestoreAdapter(fb, uid) {
       // Leave "services" out until some are picked, so older rules still accept the document.
       if (!doc.services.length) delete doc.services;
       await commit(this, fb.setDoc(ref("prefs", "settings"), doc));
+    },
+    // users/{uid}/epnotes/{showId} = { notes: { "2-6": "text" } }
+    async getEpNotes(showId) {
+      const snap = await fb.getDoc(ref("epnotes", showId));
+      return normalizeEpNotes(snap.exists() ? snap.data().notes : null);
+    },
+    async getAllEpNotes() {
+      const snap = await fb.getDocs(col("epnotes"));
+      return normalizeAllEpNotes(Object.fromEntries(snap.docs.map((d) => [d.id, d.data().notes])));
+    },
+    async saveEpNotes(showId, notes) {
+      const n = normalizeEpNotes(notes);
+      if (!Object.keys(n).length) return commit(this, fb.deleteDoc(ref("epnotes", showId)));
+      if (!epNotesFit(n)) throw Object.assign(new Error("Notes for this show are too long to save."), { code: "too-large" });
+      await commit(this, fb.setDoc(ref("epnotes", showId), { notes: n }));
     },
   };
 }

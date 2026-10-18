@@ -3,7 +3,7 @@
 import {
   localStorageAdapter, createFirestoreAdapter, normalizeMovie, posterUrl, todayISO,
   isValidDate, httpsUrlOrNull, buildExport, parseImport, applyImport, localLibraryCount, hasMeta,
-  newId, normalizeList, cleanEmoji,
+  newId, normalizeList, cleanEmoji, normalizeEpNotes, epNotesFit, EP_NOTE_MAX,
 } from "./storage.js";
 import { listShelf, listDetail } from "./lists.js";
 import { renderDiscover, refreshSources, cachedSources, cacheIsFresh } from "./discover.js";
@@ -221,6 +221,9 @@ function snapshotAdapter(snap) {
     removeList: later((a, id) => a.removeList(id)),
     savePrefs: later((a, p) => a.savePrefs(p)),
     saveSettings: later((a, x) => a.saveSettings(x)),
+    getEpNotes: later((a, id) => a.getEpNotes(id)),
+    getAllEpNotes: later((a) => a.getAllEpNotes()),
+    saveEpNotes: later((a, id, n) => a.saveEpNotes(id, n)),
   };
 }
 
@@ -237,6 +240,7 @@ async function useAdapter(adapter) {
   if (state.listId && !state.lists.some((l) => l.id === state.listId)) state.listId = null;
   $("#storage-note").textContent = adapter.name === "firestore" ? "Synced to owner cloud" : "Saved in this browser";
   metaTried.clear();
+  epNotesCache.clear();
   render();
   backfillMeta();
 }
@@ -389,7 +393,7 @@ async function offerLocalMerge(uid) {
   writePref(MERGED_KEY(uid), "1");
   if (choice !== "merge") return;
   const local = await localStorageAdapter.getMovies();
-  await runImport(local, "merge", await localStorageAdapter.getLists());
+  await runImport(local, "merge", await localStorageAdapter.getLists(), await localStorageAdapter.getAllEpNotes());
   const localSettings = await localStorageAdapter.getSettings();
   if ((localSettings.region || localSettings.thaiOriginals) && !state.settings.region && !state.settings.thaiOriginals) {
     await saveSettings(localSettings).catch(() => {});
@@ -525,6 +529,13 @@ async function saveMovie(movie, { isNew = false } = {}) {
 async function deleteMovie(id) {
   const removed = state.movies.get(id);
   const inLists = state.lists.filter((l) => l.items.includes(id)).map((l) => l.id);
+  // A show's episode notes live in their own record: keep a copy for Undo, then remove them.
+  let notes = {};
+  if (removed?.mediaType === "tv") {
+    notes = await loadEpNotes(removed).catch(() => ({}));
+    if (Object.keys(notes).length) await state.adapter.saveEpNotes(id, {}).catch(() => {});
+    epNotesCache.delete(id);
+  }
   try {
     await state.adapter.removeMovie(id);
   } catch (err) {
@@ -536,7 +547,7 @@ async function deleteMovie(id) {
   for (const l of state.lists.filter((x) => x.items.includes(id))) {
     await saveList({ ...l, items: l.items.filter((x) => x !== id) }).catch(() => {});
   }
-  if (removed) rememberRemoved(removed, inLists);
+  if (removed) rememberRemoved(removed, inLists, notes);
   render();
 }
 
@@ -553,8 +564,9 @@ function writeTrash(items) {
   try { localStorage.setItem(TRASH_KEY, JSON.stringify(items.slice(0, TRASH_MAX))); } catch {}
 }
 
-function rememberRemoved(movie, lists) {
-  writeTrash([{ movie, lists, at: new Date().toISOString() }, ...readTrash().filter((x) => x.movie.id !== movie.id)]);
+function rememberRemoved(movie, lists, epNotes = {}) {
+  const item = { movie, lists, at: new Date().toISOString(), ...(Object.keys(epNotes).length ? { epNotes } : {}) };
+  writeTrash([item, ...readTrash().filter((x) => x.movie.id !== movie.id)]);
 }
 
 async function restoreRemoved(id) {
@@ -567,6 +579,11 @@ async function restoreRemoved(id) {
     await saveMovie(m, { isNew: true });
     for (const l of state.lists.filter((x) => (item.lists || []).includes(x.id) && !x.items.includes(id))) {
       await saveList({ ...l, items: [...l.items, id] }).catch(() => {});
+    }
+    const notes = normalizeEpNotes(item.epNotes);
+    if (m.mediaType === "tv" && Object.keys(notes).length) {
+      await state.adapter.saveEpNotes(id, notes).catch(() => toast("Restored, but its episode notes couldn't be saved.", "error"));
+      epNotesCache.set(id, notes);
     }
   }
   writeTrash(readTrash().filter((x) => x.movie.id !== id));
@@ -1282,6 +1299,55 @@ async function removeMovie(movie) {
 const seasonCache = new Map(); // `${tmdbId}:${season}` → [{ e, name, airDate }]
 let openSeason = null;         // `${id}:${season}` expanded in the drawer
 let ratingEp = null;           // `${id}:${season}:${ep}` whose 1–10 picker is open
+let notingEp = null;           // `${id}:${season}:${ep}` whose note editor is open
+let noteDraft = null;          // { key, text } — survives a redraw of the drawer while typing
+const epNotesCache = new Map(); // show id → { "2-6": "text" } | Promise
+
+/** A show's episode notes (one read per show per session). Not-yet-added shows have none. */
+function loadEpNotes(movie) {
+  if (movie.mediaType !== "tv" || !state.movies.has(movie.id)) return Promise.resolve({});
+  const cached = epNotesCache.get(movie.id);
+  if (cached) return cached instanceof Promise ? cached : Promise.resolve(cached);
+  const p = state.adapter.getEpNotes(movie.id)
+    .then((n) => { epNotesCache.set(movie.id, n); return n; })
+    .catch((err) => { epNotesCache.delete(movie.id); throw err; });
+  epNotesCache.set(movie.id, p);
+  return p;
+}
+
+/** Notes for drawing now: the map, or null while loading (and starts the load). */
+function epNotesNow(movie) {
+  const c = epNotesCache.get(movie.id);
+  if (c && !(c instanceof Promise)) return c;
+  if (!c) loadEpNotes(movie).then(() => { if (!state.editing && $("#drawer").open) renderDrawer(); }, (err) => {
+    console.warn("Couldn't load episode notes", err);
+    epNotesCache.set(movie.id, {});
+    if (err?.code === "permission-denied") toast("Episode notes need the updated Firestore rules — see DEPLOY.md.", "error");
+  });
+  return null;
+}
+
+async function saveEpNote(movie, season, ep, text) {
+  const key = `${season}-${ep}`;
+  const cur = await loadEpNotes(movie).catch(() => ({}));
+  const next = { ...cur };
+  const t = text.trim().slice(0, EP_NOTE_MAX);
+  if (t) next[key] = t; else delete next[key];
+  if (!epNotesFit(next)) { toast("This show's notes are full — shorten some to add more.", "error"); return; }
+  epNotesCache.set(movie.id, next);
+  notingEp = null;
+  noteDraft = null;
+  renderDrawer();
+  try {
+    await state.adapter.saveEpNotes(movie.id, next);
+    toast(t ? `Note saved · ${epLabel(season, ep)}` : "Note deleted");
+  } catch (err) {
+    console.error(err);
+    epNotesCache.set(movie.id, cur);
+    renderDrawer();
+    toast(err?.code === "permission-denied" ? "Episode notes need the updated Firestore rules — see DEPLOY.md." : "Couldn't save the note.", "error");
+  }
+}
 
 /** Saves a TV change from the drawer or a card. Works for shows not yet in the library. */
 async function tvChange(movie, fn) {
@@ -1426,6 +1492,8 @@ function seasonRow(movie, s) {
 }
 
 function seasonBody(movie, s, aired, watched) {
+  const inLib = state.movies.has(movie.id);
+  const notes = inLib ? epNotesNow(movie) : {};
   const cacheKey = `${movie.tmdbId}:${s.n}`;
   const eps = seasonCache.get(cacheKey);
   if (!eps && !seasonCache.has(`${cacheKey}:loading`)) {
@@ -1446,6 +1514,8 @@ function seasonBody(movie, s, aired, watched) {
     const r = epRating(movie, s.n, e);
     const picking = ratingEp === rKey;
     const watchedEp = isWatched(movie, s.n, e);
+    const note = notes?.[`${s.n}-${e}`] || "";
+    const noting = notingEp === rKey;
     rows.push(h("li", { class: "ep-item" },
       h("label", { class: `ep-row${airedEp ? "" : " is-future"}`, for: id }, cb,
         h("span", { class: "ep-num mono", text: `E${e}` }),
@@ -1455,10 +1525,19 @@ function seasonBody(movie, s, aired, watched) {
         ? h("button", {
             type: "button", class: `ep-rate mono${r ? " is-rated" : ""}`, "aria-expanded": String(picking),
             "aria-label": r ? `E${e} rated ${r} of 10 — change` : `Rate E${e}`,
-            onclick: () => { ratingEp = picking ? null : rKey; renderDrawer(); },
+            onclick: () => { ratingEp = picking ? null : rKey; notingEp = null; renderDrawer(); },
           }, r ? String(r) : "Rate")
         : null,
-      picking ? epPicker(movie, s.n, e, r) : null));
+      inLib && notes && (note || noting)
+        ? h("button", {
+            type: "button", class: `icon-btn ep-note-btn${note ? " has-note" : ""}`, "aria-expanded": String(noting),
+            "aria-label": note ? `Edit note for E${e}` : `Add a note to E${e}`, title: note ? "Edit note" : "Add note",
+            onclick: () => { notingEp = noting ? null : rKey; ratingEp = null; renderDrawer(); if (!noting) focusNoteEditor(); },
+          }, icon("pencil"))
+        : null,
+      note && !noting ? h("p", { class: "ep-note", text: note }) : null,
+      picking ? epPicker(movie, s.n, e, r, inLib && notes && !note ? () => { notingEp = rKey; ratingEp = null; renderDrawer(); focusNoteEditor(); } : null) : null,
+      noting ? epNoteEditor(movie, s.n, e, note) : null));
   }
   return h("div", { class: "season-body" },
     h("div", { class: "season-actions" },
@@ -1471,14 +1550,46 @@ function seasonBody(movie, s, aired, watched) {
     h("ol", { class: "ep-list" }, rows));
 }
 
+function focusNoteEditor() {
+  requestAnimationFrame(() => {
+    const ta = document.querySelector(".ep-note-editor textarea");
+    if (!ta) return;
+    ta.focus({ preventScroll: true });
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    ta.scrollIntoView({ block: "center", behavior: "smooth" });
+  });
+}
+
+function epNoteEditor(movie, season, ep, current) {
+  const id = `epnote-${movie.id}-${season}-${ep}`;
+  const key = `${movie.id}:${season}:${ep}`;
+  const ta = h("textarea", { id, rows: 3, maxlength: EP_NOTE_MAX, placeholder: "What stood out in this episode…" });
+  ta.value = noteDraft?.key === key ? noteDraft.text : current;
+  ta.addEventListener("input", () => { noteDraft = { key, text: ta.value }; });
+  const count = h("span", { class: "micro ep-note-count", text: `${ta.value.length}/${EP_NOTE_MAX}` });
+  ta.addEventListener("input", () => { count.textContent = `${ta.value.length}/${EP_NOTE_MAX}`; });
+  return h("form", { class: "ep-note-editor", onsubmit: (e) => { e.preventDefault(); saveEpNote(movie, season, ep, ta.value).catch(() => {}); } },
+    h("label", { class: "sr-only", for: id, text: `Note for ${epLabel(season, ep)}` }),
+    ta,
+    h("div", { class: "ep-note-actions" },
+      count,
+      current ? h("button", { type: "button", class: "btn btn-xs btn-ghost", text: "Delete", onclick: () => saveEpNote(movie, season, ep, "").catch(() => {}) }) : null,
+      h("button", { type: "button", class: "btn btn-xs btn-ghost", text: "Cancel", onclick: () => { notingEp = null; noteDraft = null; renderDrawer(); } }),
+      h("button", { type: "submit", class: "btn btn-xs btn-hero", text: "Save" })));
+}
+
 /** 1–10 buttons for one episode, plus Clear when it's rated. */
-function epPicker(movie, season, ep, current) {
+function epPicker(movie, season, ep, current, addNote = null) {
   return h("div", { class: "ep-picker", role: "group", "aria-label": `Rate ${epLabel(season, ep)} from 1 to 10` },
     Array.from({ length: 10 }, (_, i) => i + 1).map((n) => h("button", {
       type: "button", class: `ep-pick mono${n === current ? " on" : ""}`, "aria-pressed": String(n === current),
       onclick: () => rateEpisode(movie, season, ep, n), text: String(n),
     })),
-    current ? h("button", { type: "button", class: "btn btn-xs btn-ghost ep-clear", onclick: () => rateEpisode(movie, season, ep, null), text: "Clear" }) : null);
+    current || addNote
+      ? h("div", { class: "ep-picker-extra" },
+          addNote ? h("button", { type: "button", class: "btn btn-xs btn-ghost", onclick: addNote }, icon("pencil"), "Add note") : null,
+          current ? h("button", { type: "button", class: "btn btn-xs btn-ghost", onclick: () => rateEpisode(movie, season, ep, null), text: "Clear rating" }) : null)
+      : null);
 }
 
 // ---------------------------------------------------------------- where to watch (drawer)
@@ -1700,6 +1811,7 @@ async function saveSettings(patch) {
 }
 
 function openSettings() {
+  prefetchExportNotes();
   renderSettings();
   const dlg = $("#settings-dialog");
   if (!dlg.open) dlg.showModal();
@@ -2110,8 +2222,26 @@ async function resetPoster() {
 
 // ---------------------------------------------------------------- import / export
 
-function exportLibrary() {
-  const data = buildExport([...state.movies.values()], state.lists);
+let exportNotes = null; // Promise of every show's notes, started when Settings opens
+
+/** Loads all episode notes ahead of an export, so the download starts right on the tap (iOS). */
+function prefetchExportNotes() {
+  exportNotes = (state.adapter.getAllEpNotes?.() || Promise.resolve({})).catch((err) => {
+    console.warn(err);
+    return null;
+  });
+}
+
+async function exportLibrary() {
+  // Episode notes are a separate read (one per show that has notes).
+  if (!exportNotes) prefetchExportNotes();
+  let epNotes = await exportNotes;
+  exportNotes = null;
+  if (!epNotes) {
+    toast("Exporting without episode notes — they couldn't be loaded.", "error");
+    epNotes = {};
+  }
+  const data = buildExport([...state.movies.values()], state.lists, epNotes);
   const d = new Date();
   const pad = (n) => String(n).padStart(2, "0");
   const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
@@ -2123,15 +2253,16 @@ function exportLibrary() {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   writePref(LAST_EXPORT_KEY, todayISO());
   if ($("#settings-dialog").open) renderSettings();
-  toast(`Exported ${data.movies.length} titles${data.lists.length ? ` and ${data.lists.length} lists` : ""}`);
+  const noteCount = Object.values(data.epNotes || {}).reduce((n, x) => n + Object.keys(x).length, 0);
+  toast(`Exported ${data.movies.length} titles${data.lists.length ? `, ${data.lists.length} lists` : ""}${noteCount ? `, ${noteCount} episode note${noteCount === 1 ? "" : "s"}` : ""}`);
 }
 
 async function importFile(file) {
   if (!file) return;
   if (file.size > 5 * 1024 * 1024) { toast("File too large (max 5 MB).", "error"); return; }
-  let incoming, incomingLists, skipped;
+  let incoming, incomingLists, incomingNotes, skipped;
   try {
-    ({ movies: incoming, lists: incomingLists, skipped } = parseImport(JSON.parse(await file.text())));
+    ({ movies: incoming, lists: incomingLists, epNotes: incomingNotes, skipped } = parseImport(JSON.parse(await file.text())));
   } catch (err) {
     toast(err instanceof SyntaxError ? "That file isn't valid JSON." : err.message, "error");
     return;
@@ -2144,15 +2275,15 @@ async function importFile(file) {
     buttons: [{ label: "Cancel", value: "cancel" }, { label: "Replace", value: "replace", kind: "danger" }, { label: "Merge", value: "merge", kind: "hero" }],
   });
   if (mode !== "merge" && mode !== "replace") return;
-  await runImport(incoming, mode, incomingLists);
+  await runImport(incoming, mode, incomingLists, incomingNotes);
 }
 
-async function runImport(incoming, mode, incomingLists = []) {
+async function runImport(incoming, mode, incomingLists = [], incomingNotes = {}) {
   if (state.busy) return;
   state.busy = true;
   document.body.classList.add("busy");
   try {
-    const { added, merged } = await applyImport(state.adapter, [...state.movies.values()], incoming, mode, state.lists, incomingLists);
+    const { added, merged } = await applyImport(state.adapter, [...state.movies.values()], incoming, mode, state.lists, incomingLists, incomingNotes);
     await useAdapter(state.adapter);
     toast(`Import done: ${added} added, ${merged} merged`);
   } catch (err) {

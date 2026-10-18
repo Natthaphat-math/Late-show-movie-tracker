@@ -107,6 +107,17 @@ service cloud.firestore {
           && request.resource.data.get('thaiOriginals', false) is bool));
     }
 
+    // Episode notes, one document per show: { notes: { "2-6": "text", ... } }.
+    // Rules can't check each note; the app caps them at 500 characters and the document at ~900 KB.
+    match /users/{uid}/epnotes/{showId} {
+      allow read, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid)
+        && showId.matches('^tv-[0-9]{1,10}$')
+        && request.resource.data.keys().hasOnly(['notes'])
+        && request.resource.data.notes is map
+        && request.resource.data.notes.size() <= 1500;
+    }
+
     match /users/{uid}/lists/{listId} {
       allow read, delete: if isOwner(uid);
       allow create, update: if isOwner(uid) && isValidList(listId);

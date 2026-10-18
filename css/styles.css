@@ -811,7 +811,7 @@ dialog::backdrop { background: var(--backdrop); }
 .ep-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .season-avg { font-size: 12px; font-weight: 700; color: var(--accent); }
 .ep-item {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: 6px;
   border-top: 1px solid var(--surface-2);
 }
 .ep-row {
@@ -838,7 +838,22 @@ dialog::backdrop { background: var(--backdrop); }
 }
 .ep-pick:hover { background: var(--surface-2); }
 .ep-pick.on { background: var(--hero); color: var(--on-color); }
-.ep-clear { grid-column: 1 / -1; justify-self: end; }
+.ep-picker-extra { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.ep-picker-extra svg { width: 13px; height: 13px; }
+.ep-note-btn { width: 32px; height: 30px; border-radius: 999px; box-shadow: none; border-style: dashed; border-color: var(--surface-2); color: var(--text-soft); }
+.ep-note-btn svg { width: 15px; height: 15px; }
+.ep-note-btn.has-note { border-style: solid; border-color: var(--line); background: var(--second); color: var(--on-color); }
+.ep-note-btn[aria-expanded="true"] { border-style: solid; border-color: var(--hero); }
+.ep-note {
+  grid-column: 1 / -1; margin: -2px 0 8px 34px;
+  padding-left: 10px; border-left: 3px solid var(--second);
+  font-size: 13.5px; line-height: 1.45; color: var(--text-soft);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.ep-note-editor { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 8px; padding: 2px 0 12px; }
+.ep-note-editor textarea { width: 100%; font-size: 16px; }
+.ep-note-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.ep-note-count { margin-right: auto; }
 .top-eps { display: flex; flex-direction: column; gap: 6px; }
 .top-eps-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .top-ep {
