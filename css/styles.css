@@ -232,6 +232,9 @@ input:focus-visible, textarea:focus-visible { outline: none; box-shadow: var(--s
 .hint-warn { color: var(--warn-fg); background: var(--warn-bg); border: 2px solid var(--line); border-radius: var(--r-sm); padding: 8px 10px; }
 .hint-ok { color: var(--ok-fg); background: var(--ok-bg); border: 2px solid var(--line); border-radius: var(--r-sm); padding: 8px 10px; }
 
+/* The main area is focused (not tabbed to) after switching views, for screen readers; no ring. */
+#main:focus:not(:focus-visible) { outline: none; }
+
 /* ---------------------------------------------------------------- top bar */
 
 .topbar {
@@ -1129,12 +1132,40 @@ select {
     grid-template-areas: "top" "main" "foot";
     padding-bottom: calc(96px + env(safe-area-inset-bottom));
   }
-  .topbar { gap: 14px; padding: 12px 14px; }
-  .brand { flex: 1; }
-  .brand-name { font-size: 19px; }
-  .search { order: 3; flex-basis: 100%; min-width: 0; }
+  /* One slim row: logo · search · batch · settings. Sticky; hides while scrolling down. */
+  .topbar {
+    position: sticky; top: max(8px, env(safe-area-inset-top)); z-index: 15;
+    flex-wrap: nowrap; gap: 8px; padding: 8px;
+    border-radius: 22px;
+    transition: transform .25s ease, box-shadow .25s ease;
+  }
+  body.bar-hidden .topbar { transform: translateY(calc(-100% - 8px - env(safe-area-inset-top))); box-shadow: none; }
+  /* Covers the status-bar strip so scrolled content doesn't show behind the clock. */
+  body::before {
+    content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top); z-index: 16;
+    background: var(--bg); pointer-events: none;
+  }
+  .brand-text { display: none; }
+  .brand-mark { width: 40px; height: 40px; border-radius: 12px; flex: none; }
+  .brand-mark svg { width: 22px; height: 22px; }
+  .search { min-width: 0; gap: 0; }
+  .search-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .search-row { gap: 8px; }
+  .search-field input { padding-top: 9px; padding-bottom: 9px; padding-left: 40px; }
+  .search-icon { left: 13px; }
+  .batch-open { width: 40px; height: 40px; padding: 0; justify-content: center; border-radius: 12px; }
+  .search-field input { padding-right: 36px; }
+  .search-field input::placeholder { text-overflow: ellipsis; }
+  .batch-label { display: none; }
+  .topbar-right { gap: 8px; flex: none; }
+  .settings-btn { width: 40px; height: 40px; }
+  /* Sign-in lives in Settings on phones; the pill shows only when signed in or something's happening. */
+  .owner-btn:not([data-mode="on"]):not([data-mode="loading"]) { display: none !important; }
+  .owner-btn { width: 40px; height: 40px; padding: 0; justify-content: center; }
+  .owner-btn .owner-label { display: none; }
+  .owner-btn[data-sync="offline"], .owner-btn[data-mode="loading"] { width: auto; padding: 0 12px; }
+  .owner-btn[data-sync="offline"] .owner-label, .owner-btn[data-mode="loading"] .owner-label { display: inline; }
   .themes .micro { display: none; }
-  .topbar-right { gap: 12px; }
 
   .rail {
     position: fixed; inset: auto 12px calc(12px + env(safe-area-inset-bottom)) 12px; top: auto; z-index: 20;
@@ -1169,9 +1200,6 @@ select {
 }
 
 @media (max-width: 480px) {
-  .brand-text .micro { display: none; }
-  .brand-name { white-space: nowrap; font-size: 18px; }
-  .brand-mark { width: 40px; height: 40px; }
   .themes { gap: 6px; }
   .swatch { width: 26px; height: 26px; }
 }
@@ -1183,6 +1211,7 @@ select {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .topbar { transition: none; }
   *, *::before, *::after { transition: none !important; animation: none !important; }
   .btn:hover, .btn:active, .card:hover, .card:focus-within, .icon-btn:active, .swatch[aria-checked="true"], .owner-btn:active { transform: none; }
 }

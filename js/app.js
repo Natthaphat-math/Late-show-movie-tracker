@@ -62,6 +62,33 @@ const state = {
 
 boot();
 
+/**
+ * Phones: the top bar sticks to the top, slides away while you scroll down and comes back as
+ * soon as you scroll up. It stays put while you're searching. (CSS only moves it on phones.)
+ */
+function watchTopbarScroll() {
+  let lastY = window.scrollY;
+  let ticking = false;
+  const update = () => {
+    ticking = false;
+    const y = window.scrollY;
+    const searching = document.activeElement === $("#q") || Boolean(state.search.query);
+    if (searching || y < 80) document.body.classList.remove("bar-hidden");
+    else if (y > lastY + 6) document.body.classList.add("bar-hidden");
+    else if (y < lastY - 6) document.body.classList.remove("bar-hidden");
+    if (Math.abs(y - lastY) > 6) lastY = y;
+  };
+  window.addEventListener("scroll", () => {
+    if (!ticking) { ticking = true; requestAnimationFrame(update); }
+  }, { passive: true });
+  $("#q").addEventListener("focus", () => document.body.classList.remove("bar-hidden"));
+  // The one-row phone bar has room for a short hint only.
+  const narrow = window.matchMedia("(max-width: 480px)");
+  const hint = () => { if (tmdbReady) $("#q").placeholder = narrow.matches ? "Search…" : "Search films & shows…"; };
+  narrow.addEventListener?.("change", hint);
+  hint();
+}
+
 async function boot() {
   applyTheme(readPref(THEME_KEY) || "marquee");
   try {
@@ -2161,6 +2188,7 @@ function wireEvents() {
   });
   $("#settings-btn").addEventListener("click", openSettings);
   window.addEventListener("online", renderSync);
+  watchTopbarScroll();
   window.addEventListener("offline", renderSync);
   $("#owner-btn").addEventListener("click", onOwnerButton);
   $("#signin-form").addEventListener("submit", onSignInSubmit);
