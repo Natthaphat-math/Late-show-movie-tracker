@@ -12,7 +12,7 @@
 
 import { fetchRecommendations, fetchTrending, fetchUpcoming, fetchHiddenGems, fetchOnServices, userRegion } from "./search.js";
 import { h, icon, posterSlot, emptyState } from "./ui.js";
-import { episodesWatched, totals } from "./tv.js";
+import { episodesWatched, totals, showEpisodeAvg } from "./tv.js";
 import { todayISO } from "./storage.js";
 import { genreName } from "./stats.js";
 
@@ -43,7 +43,8 @@ export function pickSeeds(movies) {
   const seeds = [];
   for (const m of movies.values()) {
     if (m.mediaType === "custom" || !m.tmdbId) continue;
-    const rating = latestRating(m);
+    // A show you've rated episode by episode counts as rated (its episode average).
+    const rating = latestRating(m) ?? (m.mediaType === "tv" ? showEpisodeAvg(m) : null);
     const eps = m.mediaType === "tv" ? episodesWatched(m) : 0;
     let w;
     if (rating !== null) {

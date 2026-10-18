@@ -148,6 +148,7 @@ export function normalizeMovie(raw) {
     ...meta,
     // TV progress (empty / defaults for everything else)
     progress: mediaType === "tv" ? normalizeProgress(raw.progress) : {},
+    epRatings: mediaType === "tv" ? normalizeEpRatings(raw.epRatings) : {},
     cycle: mediaType === "tv" && Number.isInteger(raw.cycle) && raw.cycle >= 1 && raw.cycle <= 99 ? raw.cycle : 1,
     lastWatched: isValidDate(raw.lastWatched) ? raw.lastWatched : null,
   };
@@ -293,8 +294,37 @@ export function mergeMovie(a, b) {
     releaseYear: a.releaseYear ?? b.releaseYear ?? null,
     runtime: a.runtime ?? b.runtime ?? null,
     progress: mergeProgress(a.progress || {}, b.progress || {}),
+    epRatings: mergeEpRatings(a.epRatings || {}, b.epRatings || {}),
     lastWatched: [a.lastWatched, b.lastWatched].filter(Boolean).sort().pop() || null,
   };
+}
+
+/**
+ * Episode ratings per season: { "1": "9a07" } — character i is episode i+1:
+ * "0" unrated, "1"–"9", "a" = 10. Trailing zeros are trimmed; empty seasons are dropped.
+ */
+export function normalizeEpRatings(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw).slice(0, 100)) {
+    if (!/^\d{1,3}$/.test(k) || typeof v !== "string" || !/^[0-9a]{1,2000}$/.test(v)) continue;
+    const trimmed = v.replace(/0+$/, "");
+    if (trimmed) out[String(Number(k))] = trimmed;
+  }
+  return out;
+}
+
+/** Ratings from `a` win; `b` fills episodes `a` hasn't rated. */
+function mergeEpRatings(a, b) {
+  const out = { ...a };
+  for (const [k, v] of Object.entries(b)) {
+    const x = out[k] || "";
+    let merged = "";
+    for (let i = 0; i < Math.max(x.length, v.length); i++) merged += x[i] && x[i] !== "0" ? x[i] : v[i] || "0";
+    out[k] = merged.replace(/0+$/, "");
+    if (!out[k]) delete out[k];
+  }
+  return out;
 }
 
 function mergeProgress(a, b) {
@@ -444,6 +474,7 @@ export function createFirestoreAdapter(fb, uid) {
     if (d.tmdbId === null) delete d.tmdbId;
     if (d.emoji === null) delete d.emoji;
     if (!Object.keys(d.progress || {}).length) delete d.progress;
+    if (!Object.keys(d.epRatings || {}).length) delete d.epRatings;
     if (d.cycle === 1) delete d.cycle;
     if (d.lastWatched === null) delete d.lastWatched;
     for (const k of META_KEYS) if (!withMeta || d[k] === null) delete d[k];

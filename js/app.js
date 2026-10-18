@@ -15,6 +15,7 @@ import {
 import {
   seasonsOf, isWatched, isAired, airedIn, watchedIn, episodesWatched, totals, upNext, tvState, epLabel,
   setEpisode, setSeason, setAllAired, startRewatch,
+  epRating, setEpRating, seasonAvg, ratedEpisodes, showEpisodeAvg,
 } from "./tv.js";
 import { tasteProfile, genreName } from "./stats.js";
 import {
@@ -1280,6 +1281,7 @@ async function removeMovie(movie) {
 
 const seasonCache = new Map(); // `${tmdbId}:${season}` → [{ e, name, airDate }]
 let openSeason = null;         // `${id}:${season}` expanded in the drawer
+let ratingEp = null;           // `${id}:${season}:${ep}` whose 1–10 picker is open
 
 /** Saves a TV change from the drawer or a card. Works for shows not yet in the library. */
 async function tvChange(movie, fn) {
@@ -1303,7 +1305,25 @@ async function plusOne(id) {
   const nx = m && upNext(m);
   if (!nx) return;
   await tvChange(m, (cur) => setEpisode(cur, nx.season, nx.ep, true, todayISO()));
-  toast(`${m.title} · ${epLabel(nx.season, nx.ep)} watched`);
+  toast(`${m.title} · ${epLabel(nx.season, nx.ep)} watched`, "info", { label: "Rate", run: () => promptRate(id, nx.season, nx.ep) });
+}
+
+/** Opens the show's drawer at one episode with its rating picker showing. */
+function promptRate(id, season, ep) {
+  openSeason = `${id}:${season}`;
+  ratingEp = `${id}:${season}:${ep}`;
+  if ($("#drawer").open && state.drawer?.id === id) renderDrawer();
+  else openDrawer({ id });
+  requestAnimationFrame(() => {
+    const picker = document.querySelector(".ep-picker");
+    picker?.scrollIntoView({ block: "center", behavior: "smooth" });
+    picker?.querySelector("button")?.focus({ preventScroll: true });
+  });
+}
+
+function rateEpisode(movie, season, ep, rating) {
+  ratingEp = null;
+  return tvChange(movie, (c) => setEpRating(c, season, ep, rating)).catch(() => {});
 }
 
 /** Loads the season list for a show that doesn't have it yet (e.g. opened from search). */
@@ -1342,7 +1362,8 @@ function tvPanel(movie) {
       h("div", {},
         h("span", { class: "micro", text: st === "notstarted" ? "Start with" : "Up next" }),
         h("strong", { class: "upnext-ep mono", text: epLabel(nx.season, nx.ep) })),
-      h("button", { type: "button", class: "btn btn-hero", onclick: () => tvChange(movie, (c) => setEpisode(c, nx.season, nx.ep, true, todayISO())).catch(() => {}) },
+      h("button", { type: "button", class: "btn btn-hero", onclick: () => tvChange(movie, (c) => setEpisode(c, nx.season, nx.ep, true, todayISO()))
+        .then(() => toast(`${epLabel(nx.season, nx.ep)} watched`, "info", { label: "Rate", run: () => promptRate(movie.id, nx.season, nx.ep) })).catch(() => {}) },
         icon("eye"), `Watched E${nx.ep}`));
   } else if (st === "caughtup") {
     head = h("p", { class: "upnext-note", text: movie.nextAirDate ? `Caught up · ${epLabel(movie.nextAirSeason, movie.nextAirEpisode)} airs ${whenLabel(movie.nextAirDate).toLowerCase()} (${movie.nextAirDate})` : "Caught up · waiting for new episodes" });
@@ -1360,9 +1381,29 @@ function tvPanel(movie) {
     h("p", { class: "tv-count mono", text: `${watched}/${aired} aired episodes watched` }),
     head,
     seasons.length ? h("ol", { class: "season-list" }, seasons) : h("p", { class: "muted", text: "TMDB has no seasons for this show yet." }),
+    topEpisodes(movie),
     aired > watched
       ? h("button", { type: "button", class: "btn btn-sm btn-ghost", onclick: () => tvChange(movie, (c) => setAllAired(c)).catch(() => {}) }, "Mark every aired episode watched")
       : null);
+}
+
+/** "Your top episodes": the 5 best-rated, once at least 3 episodes have a rating. */
+function topEpisodes(movie) {
+  const rated = ratedEpisodes(movie);
+  if (rated.length < 3) return null;
+  const avg = showEpisodeAvg(movie);
+  return h("div", { class: "top-eps" },
+    h("div", { class: "rel-head" },
+      h("span", { class: "micro", text: "Your top episodes" }),
+      h("span", { class: "micro", text: `${rated.length} rated · avg ${avg}` })),
+    h("ol", { class: "top-eps-list" }, rated.slice(0, 5).map((x) => {
+      const name = seasonCache.get(`${movie.tmdbId}:${x.season}`)?.find((i) => i.e === x.ep)?.name;
+      return h("li", {},
+        h("button", { type: "button", class: "top-ep", onclick: () => promptRate(movie.id, x.season, x.ep) },
+          h("span", { class: "mono top-ep-label", text: epLabel(x.season, x.ep) }),
+          h("span", { class: "top-ep-name", text: name || "" }),
+          h("span", { class: "mono top-ep-score", text: String(x.rating) })));
+    })));
 }
 
 function seasonRow(movie, s) {
@@ -1378,6 +1419,7 @@ function seasonRow(movie, s) {
     h("button", { type: "button", class: "season-head", "aria-expanded": String(open), onclick: () => { openSeason = open ? null : key; renderDrawer(); } },
       h("span", { class: "season-name", text: `Season ${s.n}` }),
       h("span", { class: "season-count mono", text: aired < s.c ? `${watched}/${aired} · ${s.c - aired} upcoming` : `${watched}/${s.c}` }),
+      seasonAvg(movie, s.n) !== null ? h("span", { class: "season-avg mono", title: "Average of your episode ratings", text: `avg ${seasonAvg(movie, s.n)}` }) : null,
       bar));
   if (open) li.append(seasonBody(movie, s, aired, watched));
   return li;
@@ -1400,11 +1442,23 @@ function seasonBody(movie, s, aired, watched) {
     const id = `ep-${movie.id}-${s.n}-${e}`;
     const cb = h("input", { type: "checkbox", id, checked: isWatched(movie, s.n, e), disabled: !airedEp });
     cb.addEventListener("change", () => tvChange(movie, (c) => setEpisode(c, s.n, e, cb.checked, todayISO())).catch(() => {}));
-    rows.push(h("li", {},
+    const rKey = `${movie.id}:${s.n}:${e}`;
+    const r = epRating(movie, s.n, e);
+    const picking = ratingEp === rKey;
+    const watchedEp = isWatched(movie, s.n, e);
+    rows.push(h("li", { class: "ep-item" },
       h("label", { class: `ep-row${airedEp ? "" : " is-future"}`, for: id }, cb,
         h("span", { class: "ep-num mono", text: `E${e}` }),
         h("span", { class: "ep-name", text: info?.name || (eps ? "" : "…") }),
-        h("span", { class: "ep-date mono", text: !airedEp && info?.airDate ? info.airDate : "" }))));
+        h("span", { class: "ep-date mono", text: !airedEp && info?.airDate ? info.airDate : "" })),
+      watchedEp || r
+        ? h("button", {
+            type: "button", class: `ep-rate mono${r ? " is-rated" : ""}`, "aria-expanded": String(picking),
+            "aria-label": r ? `E${e} rated ${r} of 10 — change` : `Rate E${e}`,
+            onclick: () => { ratingEp = picking ? null : rKey; renderDrawer(); },
+          }, r ? String(r) : "Rate")
+        : null,
+      picking ? epPicker(movie, s.n, e, r) : null));
   }
   return h("div", { class: "season-body" },
     h("div", { class: "season-actions" },
@@ -1415,6 +1469,16 @@ function seasonBody(movie, s, aired, watched) {
         ? h("button", { type: "button", class: "btn btn-xs btn-ghost", onclick: () => tvChange(movie, (c) => setSeason(c, s.n, false)).catch(() => {}) }, "Clear season")
         : null),
     h("ol", { class: "ep-list" }, rows));
+}
+
+/** 1–10 buttons for one episode, plus Clear when it's rated. */
+function epPicker(movie, season, ep, current) {
+  return h("div", { class: "ep-picker", role: "group", "aria-label": `Rate ${epLabel(season, ep)} from 1 to 10` },
+    Array.from({ length: 10 }, (_, i) => i + 1).map((n) => h("button", {
+      type: "button", class: `ep-pick mono${n === current ? " on" : ""}`, "aria-pressed": String(n === current),
+      onclick: () => rateEpisode(movie, season, ep, n), text: String(n),
+    })),
+    current ? h("button", { type: "button", class: "btn btn-xs btn-ghost ep-clear", onclick: () => rateEpisode(movie, season, ep, null), text: "Clear" }) : null);
 }
 
 // ---------------------------------------------------------------- where to watch (drawer)

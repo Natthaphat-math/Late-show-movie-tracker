@@ -796,7 +796,7 @@ dialog::backdrop { background: var(--backdrop); }
 .season-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .season { border: 2px solid var(--line); border-radius: var(--r); background: var(--field); }
 .season-head {
-  display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 6px 10px;
+  display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 6px 10px;
   width: 100%; padding: 10px 12px;
   background: none; border: 0; color: inherit; text-align: left;
 }
@@ -809,10 +809,45 @@ dialog::backdrop { background: var(--backdrop); }
 .season-body { padding: 0 12px 12px; display: flex; flex-direction: column; gap: 10px; }
 .season-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .ep-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.season-avg { font-size: 12px; font-weight: 700; color: var(--accent); }
+.ep-item {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px;
+  border-top: 1px solid var(--surface-2);
+}
 .ep-row {
   display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: 10px;
-  padding: 8px 4px; border-top: 1px solid var(--surface-2); cursor: pointer;
+  padding: 8px 4px; cursor: pointer;
 }
+.ep-rate {
+  min-width: 44px; height: 30px; padding: 0 8px;
+  font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em;
+  color: var(--text-soft); background: transparent;
+  border: 2px dashed var(--surface-2); border-radius: 999px; cursor: pointer;
+}
+.ep-rate.is-rated { font-size: 14px; letter-spacing: 0; color: var(--on-color); background: var(--accent); border: 2px solid var(--line); }
+.ep-rate[aria-expanded="true"] { border-style: solid; border-color: var(--hero); }
+.ep-picker {
+  grid-column: 1 / -1;
+  display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 4px;
+  padding: 2px 0 10px;
+}
+.ep-pick {
+  height: 36px; padding: 0;
+  font-size: 13px; font-weight: 700; color: var(--text);
+  background: var(--surface); border: 2px solid var(--line); border-radius: 8px; cursor: pointer;
+}
+.ep-pick:hover { background: var(--surface-2); }
+.ep-pick.on { background: var(--hero); color: var(--on-color); }
+.ep-clear { grid-column: 1 / -1; justify-self: end; }
+.top-eps { display: flex; flex-direction: column; gap: 6px; }
+.top-eps-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.top-ep {
+  width: 100%; display: grid; grid-template-columns: 74px minmax(0, 1fr) auto; gap: 10px; align-items: center;
+  padding: 8px 2px; border: 0; border-top: 1px solid var(--surface-2); background: none; color: inherit; text-align: left; cursor: pointer; font: inherit;
+}
+.top-ep-label { font-size: 12px; color: var(--text-soft); }
+.top-ep-name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.top-ep-score { font-size: 15px; font-weight: 700; color: var(--accent); }
 .ep-row input { width: 20px; height: 20px; accent-color: var(--hero); }
 .ep-row.is-future { opacity: .55; cursor: default; }
 .ep-num { font-size: 12px; color: var(--text-soft); min-width: 30px; }
