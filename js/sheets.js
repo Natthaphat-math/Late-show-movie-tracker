@@ -9,17 +9,18 @@ export const EMOJI_PICKS = ["🎬", "🍿", "📺", "🕵️", "👻", "🚀", "
 
 const $ = (sel) => document.querySelector(sel);
 
-function open(content, { onClose } = {}) {
+export function openSheet(content, { onClose, focus = true } = {}) {
   const dlg = $("#sheet-dialog");
   $("#sheet-body").replaceChildren(...content);
   dlg.returnValue = "";
   if (!dlg.open) dlg.showModal();
   if (onClose) dlg.addEventListener("close", onClose, { once: true });
-  dlg.querySelector("input:not([type=checkbox]), textarea")?.focus();
+  dlg.scrollTop = 0;
+  if (focus) dlg.querySelector("input:not([type=checkbox]), textarea")?.focus();
   return dlg;
 }
 
-function close() {
+export function closeSheet() {
   const dlg = $("#sheet-dialog");
   if (dlg.open) dlg.close();
 }
@@ -47,7 +48,7 @@ export function listForm(list = null) {
       e.preventDefault();
       if (!name.value.trim()) { name.focus(); return; }
       result = { name: name.value.trim(), emoji: emoji.value, description: desc.value.trim(), ranked: ranked.checked };
-      close();
+      closeSheet();
     } },
       h("span", { class: "micro", text: list ? "Edit list" : "New list" }),
       h("h2", { text: list ? list.name : "New list" }),
@@ -58,9 +59,9 @@ export function listForm(list = null) {
         h("span", {}, h("strong", { text: "Ranked list" }), h("span", { class: "hint", text: " — numbered, reorder with ▲▼" }))),
       h("div", { class: "modal-actions" },
         h("span", { class: "spacer" }),
-        h("button", { type: "button", class: "btn btn-ghost", text: "Cancel", onclick: close }),
+        h("button", { type: "button", class: "btn btn-ghost", text: "Cancel", onclick: closeSheet }),
         h("button", { type: "submit", class: "btn btn-hero", text: list ? "Save" : "Create list" })));
-    open([form], { onClose: () => resolve(result) });
+    openSheet([form], { onClose: () => resolve(result) });
   });
 }
 
@@ -83,7 +84,7 @@ export function listPicker(title, lists, memberOf) {
         selected: new Set(boxes.filter((b) => b.cb.checked).map((b) => b.l.id)),
         newList: newName.value.trim() ? { name: newName.value.trim(), emoji: "📼" } : null,
       };
-      close();
+      closeSheet();
     } },
       h("span", { class: "micro", text: "Add to list" }),
       h("h2", { text: title }),
@@ -91,9 +92,9 @@ export function listPicker(title, lists, memberOf) {
       h("label", { class: "field-label", text: "Or start a new list" }), newName,
       h("div", { class: "modal-actions" },
         h("span", { class: "spacer" }),
-        h("button", { type: "button", class: "btn btn-ghost", text: "Cancel", onclick: close }),
+        h("button", { type: "button", class: "btn btn-ghost", text: "Cancel", onclick: closeSheet }),
         h("button", { type: "submit", class: "btn btn-hero", text: "Done" })));
-    open([form], { onClose: () => resolve(result) });
+    openSheet([form], { onClose: () => resolve(result) });
   });
 }
 
@@ -119,7 +120,7 @@ export function customForm(prefillTitle = "") {
       if (!t) { title.focus(); return; }
       const y = /^\d{4}$/.test(year.value.trim()) ? Number(year.value.trim()) : null;
       result = { title: t, year: y, emoji: emoji.value || "🎬", action };
-      close();
+      closeSheet();
     } },
       h("span", { class: "micro", text: "Add it yourself" }),
       h("h2", { text: "Not on TMDB?" }),
@@ -131,9 +132,9 @@ export function customForm(prefillTitle = "") {
           h("label", { class: "field-label", for: "cf-year", text: "Year" }), year)),
       h("label", { class: "field-label", for: "cf-emoji", text: "Emoji poster" }), emoji.el,
       h("div", { class: "modal-actions cf-actions" },
-        h("button", { type: "button", class: "btn btn-ghost", text: "Cancel", onclick: close }),
+        h("button", { type: "button", class: "btn btn-ghost", text: "Cancel", onclick: closeSheet }),
         h("button", { type: "submit", class: "btn", onclick: () => { action = "watched"; } }, icon("eye"), "Watched"),
         h("button", { type: "submit", class: "btn btn-hero", onclick: () => { action = "watchlist"; } }, icon("plus"), "Watchlist")));
-    open([form], { onClose: () => resolve(result) });
+    openSheet([form], { onClose: () => resolve(result) });
   });
 }

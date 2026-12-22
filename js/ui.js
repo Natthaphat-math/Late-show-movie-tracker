@@ -159,12 +159,14 @@ export function kindBadge(mediaType) {
  */
 export function libraryCard(movie, { rank = null, badge = null, caption = null, extra = null } = {}) {
   const card = h("article", { class: "card", dataset: { id: movie.id } });
+  const score = [...movie.watchLog].reverse().find((e) => e.rating)?.rating;
   const open = h("button", { type: "button", class: "card-open", dataset: { action: "open", id: movie.id }, "aria-label": `Open ${movie.title}` });
   card.append(
     posterSlot(posterUrl(movie), { alt: "", emoji: movie.emoji }),
     kindBadge(movie.mediaType) || "",
     rank ? h("span", { class: "rank-badge mono", text: String(rank) }) : "",
     badge ? h("span", { class: "date-badge mono", text: badge }) : "",
+    score ? h("span", { class: "mini-score mono", "aria-hidden": "true", text: String(score) }) : "", // compact grid only
     h("div", { class: "card-meta" },
       h("h3", { class: "card-title", text: movie.title }),
       caption ? h("span", { class: "card-caption mono", text: caption }) : null,
@@ -173,6 +175,17 @@ export function libraryCard(movie, { rank = null, badge = null, caption = null, 
     open,
   );
   return card;
+}
+
+/** One of your own titles as a slim row (search results). */
+export function libraryRow(movie) {
+  return h("li", { class: "lib-row card", dataset: { id: movie.id } },
+    posterSlot(posterUrl(movie, "w185"), { emoji: movie.emoji }),
+    h("div", { class: "lib-row-text" },
+      h("h3", { class: "card-title", text: movie.title }),
+      h("span", { class: "micro", text: [movie.releaseYear, movie.mediaType === "tv" ? "TV" : null, movie.inWatchlist ? "Watchlist" : null].filter(Boolean).join(" · ") }),
+      movie.watchLog.length || movie.mediaType === "tv" ? statusLeds(movie) : null),
+    h("button", { type: "button", class: "card-open", dataset: { action: "open", id: movie.id }, "aria-label": `Open ${movie.title}` }));
 }
 
 export function searchCard(result, libMovie) {

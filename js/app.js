@@ -20,8 +20,10 @@ import {
 import { tasteProfile, genreName } from "./stats.js";
 import {
   h, icon, posterSlot, setSlotImage, libraryCard, searchCard, emptyState, statusLeds,
-  miniMeter, ratingInput, crtTv, toast, choose,
+  miniMeter, ratingInput, crtTv, toast, choose, libraryRow,
 } from "./ui.js";
+import { noFilters, matches, activeFilters, openFilters, viewTools, searchLibrary } from "./filters.js";
+import { watchHolds, openQuickLog } from "./quicklog.js";
 import * as fire from "./firebase-init.js";
 import { initBatch, openBatch } from "./batch.js";
 import { openYearReview, reviewYears, defaultReviewYear, yearInReview } from "./wrapped.js";
@@ -32,6 +34,9 @@ const THEME_KEY = "movieTracker.theme";
 const LAST_EXPORT_KEY = "movieTracker.lastExport";
 const TRASH_KEY = "movieTracker.recentlyRemoved.v1";
 const TRASH_MAX = 30;
+const COMPACT_KEY = "movieTracker.compactViews"; // e.g. "watched" or "watchlist,watched" (this device)
+const HOLD_TIP_KEY = "movieTracker.holdTipSeen";
+const LIB_HITS = 4; // library matches shown above TMDB's before "Show all"
 const MERGED_KEY = (uid) => `movieTracker.mergedLocal.${uid}`;
 const THEMES = ["marquee", "matinee", "arcade", "drivein"];
 
@@ -44,7 +49,7 @@ const state = {
   prefs: { hidden: [] },  // Discover "Not interested" (synced)
   settings: { region: null, thaiOriginals: false }, // Settings panel (synced)
   discover: { data: null, loading: false, error: null },
-  search: { query: "", results: [], loading: false, error: null },
+  search: { query: "", results: [], loading: false, error: null, allMine: false },
   drawer: null, // { id } or { pending: movie }
   posterEditId: null,
   owner: null,  // signed-in owner user
@@ -53,7 +58,8 @@ const state = {
   booting: false, // owner device opening for the first time: waiting for the cloud library
   svcOnly: false, // Watchlist filter: only titles streaming on my services
   showAllServices: false, // Settings: show every service, not just the popular ones
-  genre: null,   // TMDB genre id filtering the Watched grid (set from the Stats page)
+  filters: { watchlist: noFilters(), watched: noFilters() }, // kept while the app is open
+  compact: new Set(), // views showing the small-poster grid
   lists: [],     // custom lists, in creation order
   listId: null,  // list open in the Lists view (null = the shelf)
   busy: false,
@@ -92,6 +98,7 @@ function watchTopbarScroll() {
 
 async function boot() {
   applyTheme(readPref(THEME_KEY) || "marquee");
+  state.compact = new Set((readPref(COMPACT_KEY) || "").split(",").filter((v) => v === "watchlist" || v === "watched"));
   try {
     state.config = { ...state.config, ...(await import("./config.js")) };
   } catch {
@@ -780,31 +787,37 @@ function renderWatchlist() {
     return emptyState("Nothing queued", "Search above and add films or shows to your watchlist.", focusSearchButton());
   }
   let chip = null;
+  const f = state.filters.watchlist;
+  const everything = [...u, ...soon, ...out];
+  const keep = (m) => matches(m, f);
+  u = u.filter(keep); soon = soon.filter(keep); out = out.filter(keep);
   const region = userRegion();
   if (state.settings.services.length && region && tmdbReady) {
     const all = [...soon, ...u, ...out];
-    scheduleAvailability(all);
+    scheduleAvailability(everything);
     const isOn = (m) => Boolean(onMyServices(m.id, region, state.settings.services)?.length);
     const n = all.filter(isOn).length;
     const pending = all.some((m) => m.mediaType !== "custom" && onMyServices(m.id, region, state.settings.services) === undefined);
-    chip = h("div", { class: "filter-row" },
-      h("button", {
+    chip = h("button", {
         type: "button", class: `filter-chip svc-chip${state.svcOnly ? " on" : ""}`, "aria-pressed": String(state.svcOnly),
         onclick: () => { state.svcOnly = !state.svcOnly; render(); },
-      }, icon("tv"), `On my services · ${n}${pending ? "…" : ""}`, state.svcOnly ? icon("x") : null));
-    if (state.svcOnly) {
+      }, icon("tv"), `On my services · ${n}${pending ? "…" : ""}`, state.svcOnly ? icon("x") : null);
+    if (state.svcOnly && all.length) {
       soon = soon.filter(isOn); u = u.filter(isOn); out = out.filter(isOn);
       if (!u.length && !soon.length && !out.length) {
-        return h("div", {}, chip, emptyState(pending ? "Checking…" : "Nothing streaming", pending
+        return h("div", {}, tools("watchlist", everything, 0, chip), emptyState(pending ? "Checking…" : "Nothing streaming", pending
           ? "Checking which titles are on your services."
           : "None of your watchlist is on your services right now. Discover has an \u201cOn your services\u201d row."));
       }
     }
   }
-  const section = (title, sub, cards) => h("section", { class: "wl-section" },
+  const shown = u.length + soon.length + out.length;
+  const head = tools("watchlist", everything, shown, chip);
+  if (!shown) return h("div", {}, head, noMatches("watchlist"));
+  const section = (title, sub, cards, big = false) => h("section", { class: "wl-section" },
     h("div", { class: "wl-head" }, h("h2", { class: "wl-title", text: title }), sub ? h("span", { class: "micro", text: sub }) : null),
-    h("div", { class: "grid" }, cards));
-  return h("div", {}, chip,
+    big ? h("div", { class: "grid" }, cards) : grid("watchlist", cards));
+  return h("div", {}, head,
     soon.length ? section("Coming soon", null, soon.map((m) => {
       const caughtUp = m.mediaType === "tv" && tvState(m) === "caughtup";
       return libraryCard(m, {
@@ -813,8 +826,8 @@ function renderWatchlist() {
         extra: serviceStrip(m),
       });
     })) : null,
-    u.length ? section("Up next", `${u.length} show${u.length === 1 ? "" : "s"} in progress`, u.map(upNextCard)) : null,
-    out.length ? (soon.length || u.length ? (cards) => section("Out now", null, cards) : (cards) => h("div", { class: "grid" }, cards))(
+    u.length ? section("Up next", `${u.length} show${u.length === 1 ? "" : "s"} in progress`, u.map(upNextCard), true) : null,
+    out.length ? (soon.length || u.length ? (cards) => section("Out now", null, cards) : (cards) => grid("watchlist", cards))(
       out.map((m) => libraryCard(m, { badge: m.mediaType !== "tv" && isNew(m.releaseDate) ? "NEW" : null, extra: serviceStrip(m) }))) : null);
 }
 
@@ -834,7 +847,7 @@ function render({ drawer = true } = {}) {
   const sortEl = $("#sort-control");
 
   if (inSearch) {
-    $("#view-kicker").textContent = "Tuning · TMDB";
+    $("#view-kicker").textContent = "Search";
     $("#view-title").textContent = `“${state.search.query}”`;
     sortEl.hidden = true;
     view.replaceChildren(renderSearch());
@@ -863,20 +876,88 @@ function renderSort(el) {
 }
 
 function renderGrid(view) {
-  let list = listFor(view);
-  let chip = null;
-  if (view === "watched" && state.genre) {
-    list = list.filter((m) => m.genres?.includes(state.genre));
-    chip = h("div", { class: "filter-row" },
-      h("button", { type: "button", class: "filter-chip", "aria-label": `Remove ${genreName(state.genre)} filter`, onclick: () => { state.genre = null; render(); } },
-        `${genreName(state.genre)} · ${list.length}`, icon("x")));
-    if (!list.length) return h("div", {}, chip, emptyState("Nothing here", `No watched films tagged ${genreName(state.genre)}.`));
-    return h("div", {}, chip, h("div", { class: "grid" }, list.map((m) => libraryCard(m))));
-  }
   if (view === "watchlist") return renderWatchlist();
-  if (!list.length) return emptyState("No watches logged", "Mark a watchlist title as watched, or log one straight from search.", focusSearchButton());
-  if (view === "watched" && state.sort.watched === "recent") return diary(list);
-  return h("div", { class: "grid" }, list.map((m) => libraryCard(m)));
+  const all = listFor("watched");
+  if (!all.length) return emptyState("No watches logged", "Mark a watchlist title as watched, or log one straight from search.", focusSearchButton());
+  const list = all.filter((m) => matches(m, state.filters.watched));
+  return h("div", {}, tools("watched", all, list.length),
+    !list.length ? noMatches("watched")
+      : state.sort.watched === "recent" ? diary(list)
+      : grid("watched", list.map((m) => libraryCard(m))));
+}
+
+/** Poster grid in the size chosen for that view. */
+function grid(view, cards) {
+  return h("div", { class: `grid${state.compact.has(view) ? " grid-compact" : ""}` }, cards);
+}
+
+function setFilters(view, next) {
+  state.filters[view] = next;
+  render({ drawer: false });
+}
+
+/** Filters + layout row above the Watchlist and Watched grids, with a one-time tip about holding a card. */
+function tools(view, all, shown, extra = null) {
+  const row = viewTools({
+    filters: state.filters[view], shown, total: all.length, extra,
+    compact: state.compact.has(view),
+    onOpen: () => openFilters({ list: all, watched: view === "watched", get: () => state.filters[view], set: (f) => setFilters(view, f) }),
+    onRemove: (key) => setFilters(view, { ...state.filters[view], [key]: null }),
+    onLayout: () => {
+      if (state.compact.has(view)) state.compact.delete(view); else state.compact.add(view);
+      writePref(COMPACT_KEY, [...state.compact].join(","));
+      render({ drawer: false });
+      $(".tool-layout")?.focus({ preventScroll: true });
+    },
+  });
+  if (readPref(HOLD_TIP_KEY)) return row;
+  return h("div", {}, row, h("p", { class: "hold-tip" },
+    h("span", {}, h("strong", { text: "Tip: " }), "press and hold a poster to log it."),
+    h("button", { type: "button", class: "icon-btn", "aria-label": "Dismiss tip", onclick: () => { writePref(HOLD_TIP_KEY, "1"); render({ drawer: false }); } }, icon("x"))));
+}
+
+function noMatches(view) {
+  return emptyState("No matches", `Nothing in ${view === "watched" ? "Watched" : "your watchlist"} fits these filters.`,
+    activeFilters(state.filters[view]).length
+      ? h("button", { type: "button", class: "btn btn-hero", text: "Clear filters", onclick: () => setFilters(view, noFilters()) }) : null);
+}
+
+/** Held a card: log a film, or a show's next episode, without opening its page. */
+function quickLog(id) {
+  const movie = state.movies.get(id);
+  if (!movie) return;
+  if (!readPref(HOLD_TIP_KEY)) { writePref(HOLD_TIP_KEY, "1"); render({ drawer: false }); }
+  const next = movie.mediaType === "tv" ? upNext(movie) : null;
+  // Nothing to log in one step: a caught-up or finished show, or one whose seasons aren't loaded.
+  if (movie.mediaType === "tv" && !next) { openDrawer({ id }); return; }
+  openQuickLog(movie, {
+    next,
+    onDetails: () => openDrawer({ id }),
+    onSave: ({ date, rating }) => saveQuickLog(id, next, date, rating).catch(() => {}),
+  });
+}
+
+async function saveQuickLog(id, next, date, rating) {
+  const before = state.movies.get(id);
+  if (!before) return;
+  let saved, text;
+  if (next) {
+    saved = await tvChange(before, (cur) => {
+      const m = setEpisode(cur, next.season, next.ep, true, todayISO());
+      return rating ? setEpRating(m, next.season, next.ep, rating) : m;
+    });
+    text = `${before.title} · ${epLabel(next.season, next.ep)} watched`;
+  } else {
+    saved = await saveMovie({ ...before, inWatchlist: false, watchLog: [...before.watchLog, { date, rating, notes: "" }] });
+    text = saved.watchLog.length > 1 ? `Logged “${before.title}” — watched ${saved.watchLog.length}×` : `Logged “${before.title}”`;
+  }
+  toast(`${text}${rating ? ` · ${rating}/10` : ""}`, "info", { label: "Undo", run: () => {
+    // Put back only what the log changed, and only if you haven't edited it again since.
+    const pick = ({ inWatchlist, watchLog, progress, epRatings, lastWatched }) => ({ inWatchlist, watchLog, progress, epRatings, lastWatched });
+    const cur = state.movies.get(id);
+    if (!cur || JSON.stringify(pick(cur)) !== JSON.stringify(pick(saved))) { toast("It has changed since — open it to edit."); return; }
+    saveMovie({ ...cur, ...pick(before) }).then(() => toast("Undone")).catch(() => {});
+  } });
 }
 
 /** Watched, newest first, grouped by the month of the last watch — like a diary. */
@@ -890,7 +971,7 @@ function diary(list) {
     g.items.push(m);
   }
   // Mostly one title per month would leave half-empty rows; a plain grid reads better then.
-  if (list.length < groups.length * 2) return h("div", { class: "grid" }, list.map((m) => libraryCard(m)));
+  if (list.length < groups.length * 2) return grid("watched", list.map((m) => libraryCard(m)));
   const thisYear = todayISO().slice(0, 4);
   const label = (key) => {
     if (!key) return "No date";
@@ -901,21 +982,42 @@ function diary(list) {
     h("div", { class: "wl-head" },
       h("h2", { class: "wl-title", text: label(g.key) }),
       h("span", { class: "micro", text: `${g.items.length} title${g.items.length === 1 ? "" : "s"}` })),
-    h("div", { class: "grid" }, g.items.map((m) => libraryCard(m))))));
+    grid("watched", g.items.map((m) => libraryCard(m))))));
 }
 
 function focusSearchButton() {
   return h("button", { type: "button", class: "btn btn-hero", onclick: () => $("#q").focus() }, icon("search"), "Search films");
 }
 
+/** Your own titles first (instant, works offline), then TMDB's results. */
 function renderSearch() {
   const s = state.search;
-  if (s.error) return emptyState("No signal", s.error);
-  if (s.loading && !s.results.length) return h("p", { class: "loading micro", text: "Tuning…" });
-  const addOwn = h("button", { type: "button", class: "btn", dataset: { action: "custom-add" } }, icon("plus"), "Add it yourself");
-  if (!s.results.length) return emptyState("No matches", "Try a different spelling — or add it yourself if TMDB doesn't have it.", addOwn);
+  const mine = searchLibrary(state.movies.values(), s.query);
+  if (!mine.length) return renderTmdbResults(s.results);
+  const shown = s.allMine ? mine : mine.slice(0, LIB_HITS);
+  const listed = new Set(mine.map((m) => m.id));
   return h("div", {},
-    h("div", { class: "grid" }, s.results.map((r) => searchCard(r, state.movies.get(r.id)))),
+    h("section", { class: "wl-section" },
+      h("div", { class: "wl-head" }, h("h2", { class: "wl-title", text: "In your library" }), h("span", { class: "micro", text: String(mine.length) })),
+      h("ol", { class: "lib-rows" }, shown.map(libraryRow)),
+      mine.length > shown.length
+        ? h("button", { type: "button", class: "btn btn-sm btn-ghost lib-more", onclick: () => { s.allMine = true; render({ drawer: false }); } }, `Show all ${mine.length}`) : null),
+    h("section", { class: "wl-section" },
+      h("div", { class: "wl-head" }, h("h2", { class: "wl-title", text: "From TMDB" })),
+      renderTmdbResults(s.results.filter((r) => !listed.has(r.id)), true)));
+}
+
+function renderTmdbResults(results, haveMine = false) {
+  const s = state.search;
+  if (s.error) return haveMine ? h("p", { class: "muted", text: s.error }) : emptyState("No signal", s.error);
+  if (s.loading && !results.length) return h("p", { class: "loading micro", text: "Tuning…" });
+  const addOwn = h("button", { type: "button", class: "btn", dataset: { action: "custom-add" } }, icon("plus"), "Add it yourself");
+  if (!results.length) {
+    return haveMine ? h("div", { class: "search-foot" }, h("span", { class: "muted", text: "Nothing else on TMDB." }), addOwn)
+      : emptyState("No matches", "Try a different spelling — or add it yourself if TMDB doesn't have it.", addOwn);
+  }
+  return h("div", {},
+    h("div", { class: "grid" }, results.map((r) => searchCard(r, state.movies.get(r.id)))),
     h("div", { class: "search-foot" }, h("span", { class: "muted", text: "Can't find it?" }), addOwn));
 }
 
@@ -935,9 +1037,9 @@ function renderStats() {
   const pad = (n) => String(n).padStart(2, "0");
 
   const tv = crtTv([
-    ["Watchlist", pad(all.filter((m) => m.inWatchlist).length)],
+    ["Watchlist", pad(listFor("watchlist").length)], // same count as the tab
     ["Titles seen", pad(watchedTitles)],
-    ["Total watches", pad(entries.length)],
+    ["Watches logged", pad(entries.length)],
     ["Rewatches", pad(rewatches)],
     [`In ${year}`, pad(entries.filter((e) => (e.date || "").startsWith(year)).length)],
     ["Avg rating", avg],
@@ -964,7 +1066,7 @@ function renderStats() {
     pending: tmdbReady ? metaPending() : 0,
     blocked: Boolean(state.adapter.metaBlocked),
     onGenre: (id) => {
-      state.genre = id;
+      state.filters.watched = { ...noFilters(), genre: id };
       state.view = "watched";
       render();
       window.scrollTo({ top: 0 });
@@ -1179,7 +1281,7 @@ function renderDrawer() {
   const history = h("section", { class: "screen history" },
     h("div", { class: "screen-head" },
       h("span", { class: "screen-label", text: "Watch history" }),
-      h("span", { class: "screen-count", text: `×${String(n).padStart(2, "0")}` })),
+      h("span", { class: "screen-count", text: !n && episodesWatched(movie) ? `${episodesWatched(movie)} EP` : `×${String(n).padStart(2, "0")}` })),
     n
       ? h("ol", { class: "history-list" }, [...movie.watchLog].reverse().map((e, i) => {
           const idx = n - 1 - i;
@@ -1194,7 +1296,7 @@ function renderDrawer() {
                 h("button", { type: "button", class: "icon-btn icon-btn-screen", "aria-label": `Delete watch on ${when}`, title: "Delete", onclick: () => deleteEntry(movie, idx) }, icon("trash")))),
             e.notes ? h("p", { class: "history-notes", text: e.notes }) : null);
         }))
-      : h("p", { class: "screen-empty", text: "No signal yet — log your first watch." }));
+      : h("p", { class: "screen-empty", text: movie.mediaType === "tv" ? "Each season you finish is logged here." : "No signal yet — log your first watch." }));
 
   const tmdbLink = movie.tmdbId
     ? h("a", { href: `https://www.themoviedb.org/${movie.mediaType === "tv" ? "tv" : "movie"}/${movie.tmdbId}`, target: "_blank", rel: "noopener noreferrer", class: "micro link", text: "View on TMDB ↗" })
@@ -1953,7 +2055,10 @@ function discoverView() {
     refresh: () => refreshDiscover(),
     open: (r) => openDrawer({ pending: fromResult(r) }),
     add: (r) => saveMovie(fromResult(r, { inWatchlist: true }), { isNew: true })
-      .then(() => toast(`Added “${r.title}” to your watchlist`)).catch(() => {}),
+      .then((m) => toast(`Added “${r.title}” to your watchlist`, "info", { label: "Undo", run: () => {
+        if (state.movies.get(m.id)?.watchLog.length || episodesWatched(state.movies.get(m.id) || m)) return; // already logged: keep it
+        if (state.movies.has(m.id)) deleteMovie(m.id).catch(() => {});
+      } })).catch(() => {}),
     hide: (r) => hideTitle(r).catch(() => {}),
     services: myServiceList(),
   });
@@ -1983,7 +2088,11 @@ async function hideTitle(r) {
   render({ drawer: false });
   try {
     await state.adapter.savePrefs(state.prefs);
-    toast(`Won't suggest “${r.title}” again`);
+    toast(`Won't suggest “${r.title}” again`, "info", { label: "Undo", run: () => {
+      state.prefs = { hidden: state.prefs.hidden.filter((x) => x !== r.id) };
+      render({ drawer: false });
+      state.adapter.savePrefs(state.prefs).catch(() => toast("Couldn't save that.", "error"));
+    } });
   } catch (err) {
     console.error(err);
     state.prefs = prev;
@@ -2305,6 +2414,9 @@ function onSearchInput() {
   $("#search-clear").hidden = !q;
   clearTimeout(searchTimer);
   if (!q) { exitSearch(); return; }
+  // Your own titles show at once; TMDB waits for a pause in typing.
+  state.search = { ...state.search, query: q, loading: true, error: null, allMine: false };
+  render({ drawer: false });
   searchTimer = setTimeout(() => runSearch(q), 350);
 }
 
@@ -2314,10 +2426,11 @@ async function runSearch(q) {
   try {
     const results = await searchMovies(q);
     if ($("#q").value.trim() !== q) return;
-    state.search = { query: q, results, loading: false, error: null };
+    state.search = { ...state.search, query: q, results, loading: false, error: null };
   } catch (err) {
     if (isAbort(err)) return;
-    state.search = { query: q, results: [], loading: false, error: err.message };
+    if ($("#q").value.trim() !== q) return;
+    state.search = { ...state.search, query: q, results: [], loading: false, error: err.message };
   }
   render();
 }
@@ -2326,7 +2439,7 @@ function exitSearch() {
   clearTimeout(searchTimer);
   $("#q").value = "";
   $("#search-clear").hidden = true;
-  state.search = { query: "", results: [], loading: false, error: null };
+  state.search = { query: "", results: [], loading: false, error: null, allMine: false };
   render();
 }
 
@@ -2364,7 +2477,6 @@ function wireEvents() {
 
   document.querySelectorAll(".rail-btn").forEach((b) => b.addEventListener("click", () => {
     state.view = b.dataset.view;
-    state.genre = null;
     state.listId = null;
     if (state.search.query) exitSearch(); else render();
     $("#main").focus({ preventScroll: true });
@@ -2384,6 +2496,7 @@ function wireEvents() {
   $("#settings-btn").addEventListener("click", openSettings);
   window.addEventListener("online", renderSync);
   watchTopbarScroll();
+  watchHolds(quickLog);
   window.addEventListener("offline", renderSync);
   $("#owner-btn").addEventListener("click", onOwnerButton);
   $("#signin-form").addEventListener("submit", onSignInSubmit);
