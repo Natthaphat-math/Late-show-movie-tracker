@@ -76,6 +76,22 @@ firebase deploy --only firestore:rules
 
 Whenever an app update needs new rules, this file changes and the release notes say so.
 
+## Tests
+
+Every push to `main` runs the tests in `tests/` first. If one fails, nothing is published and the current site
+stays up; GitHub emails you, and **Actions** shows which check failed. They use made-up titles and never
+touch your library, TMDB or Firebase.
+
+To run them on a PC with [Node.js](https://nodejs.org) 22 or newer:
+
+```bash
+npm install
+npx playwright install chromium
+npm test
+```
+
+They can't check the security rules published in the Firebase console, or how the app behaves on a real iPhone.
+
 ## Local development
 
 Keep your own `js/config.js` on your PC (it's gitignored) and serve the folder:

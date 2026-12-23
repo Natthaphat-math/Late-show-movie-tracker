@@ -24,6 +24,7 @@ import {
 } from "./ui.js";
 import { noFilters, matches, activeFilters, openFilters, viewTools, searchLibrary } from "./filters.js";
 import { watchHolds, openQuickLog } from "./quicklog.js";
+import { backupDue, fingerprint, daysBetween, INTERVALS, DEFAULT_INTERVAL } from "./backup.js";
 import * as fire from "./firebase-init.js";
 import { initBatch, openBatch } from "./batch.js";
 import { openYearReview, reviewYears, defaultReviewYear, yearInReview } from "./wrapped.js";
@@ -32,6 +33,10 @@ import { catalogFor, loadCatalog, recordAvailability, onMyServices, refreshAvail
 const $ = (sel) => document.querySelector(sel);
 const THEME_KEY = "movieTracker.theme";
 const LAST_EXPORT_KEY = "movieTracker.lastExport";
+const EXPORT_PRINT_KEY = "movieTracker.lastExportPrint"; // fingerprint of what that export held
+const NOTES_CHANGED_KEY = "movieTracker.notesChanged";   // "1" once an episode note changes after an export
+const BACKUP_SNOOZE_KEY = "movieTracker.backupSnooze";
+const BACKUP_EVERY_KEY = "movieTracker.backupEvery";
 const TRASH_KEY = "movieTracker.recentlyRemoved.v1";
 const TRASH_MAX = 30;
 const COMPACT_KEY = "movieTracker.compactViews"; // e.g. "watched" or "watchlist,watched" (this device)
@@ -248,6 +253,7 @@ async function useAdapter(adapter) {
   $("#storage-note").textContent = adapter.name === "firestore" ? "Synced to owner cloud" : "Saved in this browser";
   metaTried.clear();
   epNotesCache.clear();
+  exportNotes = null;
   render();
   backfillMeta();
 }
@@ -858,6 +864,7 @@ function render({ drawer = true } = {}) {
     $("#view-title").textContent = openList ? `${openList.emoji ? openList.emoji + " " : ""}${openList.name}` : meta.title;
     renderSort(sortEl);
     view.replaceChildren(
+      (state.view === "watchlist" && backupCard()) || "",
       state.booting ? h("div", { class: "booting" }, h("span", { class: "led led-on booting-led", "aria-hidden": "true" }), h("p", { class: "micro", text: "Tuning in to your library…" }))
         : state.view === "stats" ? renderStats()
         : state.view === "discover" ? discoverView()
@@ -910,7 +917,7 @@ function tools(view, all, shown, extra = null) {
       $(".tool-layout")?.focus({ preventScroll: true });
     },
   });
-  if (readPref(HOLD_TIP_KEY)) return row;
+  if (readPref(HOLD_TIP_KEY) || backupNeeded()) return row; // one message at a time
   return h("div", {}, row, h("p", { class: "hold-tip" },
     h("span", {}, h("strong", { text: "Tip: " }), "press and hold a poster to log it."),
     h("button", { type: "button", class: "icon-btn", "aria-label": "Dismiss tip", onclick: () => { writePref(HOLD_TIP_KEY, "1"); render({ drawer: false }); } }, icon("x"))));
@@ -1442,6 +1449,8 @@ async function saveEpNote(movie, season, ep, text) {
   renderDrawer();
   try {
     await state.adapter.saveEpNotes(movie.id, next);
+    writePref(NOTES_CHANGED_KEY, "1");
+    exportNotes = null; // anything read ahead for an export is out of date now
     toast(t ? `Note saved · ${epLabel(season, ep)}` : "Note deleted");
   } catch (err) {
     console.error(err);
@@ -1939,7 +1948,12 @@ function renderSettings() {
         h("span", { text: label }))));
 
   const last = readPref(LAST_EXPORT_KEY);
-  const days = last ? Math.round((new Date(`${todayISO()}T12:00:00`) - new Date(`${last}T12:00:00`)) / 86400000) : null;
+  const days = last ? daysBetween(last, todayISO()) : null;
+  const every = readPref(BACKUP_EVERY_KEY) || DEFAULT_INTERVAL;
+  const backupEvery = h("select", { id: "set-backup", onchange: (e) => {
+    writePref(BACKUP_EVERY_KEY, e.target.value);
+    render({ drawer: false });
+  } }, INTERVALS.map(([value, label]) => h("option", { value, selected: value === every, text: label })));
   const signedIn = Boolean(state.owner);
   const synced = state.adapter.name === "firestore";
 
@@ -1971,7 +1985,10 @@ function renderSettings() {
       h("div", { class: "row" },
         h("button", { type: "button", class: "btn", dataset: { action: "export" } }, icon("share"), "Export"),
         h("button", { type: "button", class: "btn", dataset: { action: "import" } }, icon("tray"), "Import")),
-      h("p", { class: "hint", text: days === null ? "Not exported from this device yet — export now and then to keep a backup file." : days === 0 ? "Last exported today." : `Last exported ${days} day${days === 1 ? "" : "s"} ago.` })),
+      h("p", { class: "hint", text: days === null ? "Not exported from this device yet — export now and then to keep a backup file." : days === 0 ? "Last exported today." : `Last exported ${days} day${days === 1 ? "" : "s"} ago.` }),
+      h("label", { class: "field-label", for: "set-backup", text: "Remind me to export" }),
+      backupEvery,
+      h("p", { class: "hint", text: "Shown on the Watchlist, and only when something has changed. Set separately on each device." })),
 
     removedSection(),
 
@@ -1986,6 +2003,43 @@ function renderSettings() {
       h("p", { class: "hint" }, "Movie and TV data from ", h("a", { href: "https://www.themoviedb.org/", target: "_blank", rel: "noopener noreferrer", text: "TMDB" }),
         ". This product uses the TMDB API but is not endorsed or certified by TMDB. Streaming availability by ",
         h("a", { href: "https://www.justwatch.com/", target: "_blank", rel: "noopener noreferrer", text: "JustWatch" }), ".")));
+}
+
+// ---------------------------------------------------------------- backup reminder (this device)
+
+function backupNeeded() {
+  // Wait for the real library: the start-up snapshot can be a little out of date.
+  if (state.booting || state.adapter.deferred) return null;
+  const date = readPref(LAST_EXPORT_KEY);
+  return backupDue({
+    movies: [...state.movies.values()], lists: state.lists,
+    last: date ? { date, print: readPref(EXPORT_PRINT_KEY) } : null,
+    snoozedOn: readPref(BACKUP_SNOOZE_KEY),
+    interval: readPref(BACKUP_EVERY_KEY) || DEFAULT_INTERVAL,
+    notesChanged: readPref(NOTES_CHANGED_KEY) === "1",
+    today: todayISO(),
+  });
+}
+
+/** The reminder at the top of the Watchlist, or null when no backup is due. */
+function backupCard() {
+  const due = backupNeeded();
+  if (!due) return null;
+  // Read the notes ahead, so the tap can save the file at once (iOS drops downloads that start late).
+  if (!exportNotes) prefetchExportNotes();
+  const n = state.movies.size;
+  const text = due.never ? `Your ${n} titles have never been exported from this device.`
+    : `Your last export from this device was ${due.days} days ago${due.added ? `, and you've added ${due.added} title${due.added === 1 ? "" : "s"} since` : ""}.`;
+  return h("section", { class: "panel backup-card", "aria-label": "Backup reminder" },
+    h("span", { class: "micro panel-label", text: "Backup" }),
+    h("p", { text }),
+    h("div", { class: "backup-actions" },
+      h("button", { type: "button", class: "btn btn-sm btn-ghost", text: "Later", onclick: () => {
+        writePref(BACKUP_SNOOZE_KEY, todayISO());
+        render({ drawer: false });
+        toast("I'll remind you in a week");
+      } }),
+      h("button", { type: "button", class: "btn btn-sm btn-hero", dataset: { action: "export" } }, icon("share"), "Export backup")));
 }
 
 const POPULAR_SERVICES = 18;
@@ -2346,6 +2400,7 @@ async function exportLibrary() {
   if (!exportNotes) prefetchExportNotes();
   let epNotes = await exportNotes;
   exportNotes = null;
+  const complete = Boolean(epNotes);
   if (!epNotes) {
     toast("Exporting without episode notes — they couldn't be loaded.", "error");
     epNotes = {};
@@ -2360,7 +2415,15 @@ async function exportLibrary() {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  writePref(LAST_EXPORT_KEY, todayISO());
+  if (complete) { // a file without your notes doesn't count as a backup
+    writePref(LAST_EXPORT_KEY, todayISO());
+    writePref(EXPORT_PRINT_KEY, fingerprint(state.movies.values(), state.lists));
+    writePref(NOTES_CHANGED_KEY, "");
+    writePref(BACKUP_SNOOZE_KEY, "");
+  } else {
+    writePref(BACKUP_SNOOZE_KEY, todayISO()); // try again in a week rather than ask right away
+  }
+  render({ drawer: false });
   if ($("#settings-dialog").open) renderSettings();
   const noteCount = Object.values(data.epNotes || {}).reduce((n, x) => n + Object.keys(x).length, 0);
   toast(`Exported ${data.movies.length} titles${data.lists.length ? `, ${data.lists.length} lists` : ""}${noteCount ? `, ${noteCount} episode note${noteCount === 1 ? "" : "s"}` : ""}`);

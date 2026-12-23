@@ -8,3 +8,8 @@ firebase-debug.log
 
 # Build output
 _site/
+
+# Tests
+node_modules/
+test-results/
+playwright-report/

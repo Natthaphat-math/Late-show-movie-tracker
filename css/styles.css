@@ -1525,3 +1525,10 @@ select {
 @media (max-width: 760px) {
   #sheet-dialog { margin: auto auto calc(14px + env(safe-area-inset-bottom)); max-height: calc(100dvh - 28px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
 }
+
+/* ---------------------------------------------------------------- backup reminder */
+
+.backup-card { display: flex; align-items: center; justify-content: space-between; gap: 14px 20px; flex-wrap: wrap; margin: 4px 0 28px; padding: 20px 16px 16px; }
+.backup-card p { flex: 1 1 240px; }
+.backup-actions { display: flex; gap: 10px; }
+@media (max-width: 760px) { .backup-actions { width: 100%; } .backup-actions .btn-hero { flex: 1; } }

@@ -24,7 +24,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Nothing goes live unless these pass; if they fail, the current site stays up.
+  # They use made-up data and stand-ins for TMDB, so they get no secrets.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm run test:unit
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:browser
+
   build:
+    needs: test
     runs-on: ubuntu-latest
     outputs:
       present: ${{ steps.check.outputs.present }}
